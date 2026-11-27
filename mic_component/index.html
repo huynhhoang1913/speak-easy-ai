@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    * {
+      box-sizing: border-box;
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      overflow: hidden;
+    }
+    .mic-wrapper {
+      background: #f8fafc;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 14px;
+      padding: 12px 14px;
+      text-align: center;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .mic-wrapper.compact {
+      padding: 8px 10px;
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+    }
+    .mic-wrapper.listening {
+      border-color: #ef4444;
+      background: #fef2f2;
+    }
+    .mic-btn {
+      width: 100%;
+      min-height: 46px;
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.22);
+      transition: transform 0.15s ease, background 0.2s ease;
+    }
+    .mic-wrapper.compact .mic-btn {
+      min-height: 40px;
+      padding: 8px 12px;
+      font-size: 14px;
+    }
+    .mic-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+    }
+    .mic-btn:disabled {
+      background: #94a3b8;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+    .mic-btn.listening {
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+      box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.2);
+      animation: pulse 1.4s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+      50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+    }
+    .mic-status {
+      font-size: 12.5px;
+      color: #475569;
+      margin-top: 8px;
+      line-height: 1.4;
+    }
+    .mic-wrapper.compact .mic-status {
+      margin-top: 0;
+      font-size: 12px;
+    }
+    .mic-status.error {
+      color: #b91c1c;
+      font-weight: 600;
+    }
+    .mic-status.success {
+      color: #047857;
+      font-weight: 600;
+    }
+    .mic-output {
+      margin-top: 6px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+      background: #ffffff;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      padding: 6px 10px;
+      display: none;
+      word-break: break-word;
+    }
+    .mic-output.visible {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="micWrapper" class="mic-wrapper">
+    <button id="micBtn" class="mic-btn" type="button">🎙️ Bấm để nói (Tiếng Việt)</button>
+    <div id="micStatus" class="mic-status">Nói xong sẽ tự động điền và nhận diện ngay</div>
+    <div id="micOutput" class="mic-output"></div>
+  </div>
+
+  <script>
+    function sendToStreamlit(type, data) {
+      window.parent.postMessage(
+        Object.assign({ isStreamlitMessage: true, type: type }, data),
+        "*"
+      );
+    }
+
+    var lastSentHeight = 0;
+    function updateHeight() {
+      var h = Math.ceil(micWrapper.getBoundingClientRect().height);
+      if (h > 0 && h !== lastSentHeight) {
+        lastSentHeight = h;
+        sendToStreamlit("streamlit:setFrameHeight", { height: h + 2 });
+      }
+    }
+
+    var micWrapper = document.getElementById("micWrapper");
+    var micBtn = document.getElementById("micBtn");
+    var micStatus = document.getElementById("micStatus");
+    var micOutput = document.getElementById("micOutput");
+
+    var defaultLabel = "🎙️ Bấm để nói (Tiếng Việt)";
+    var defaultHint = "Nói xong sẽ tự động điền và nhận diện ngay";
+    var isListening = false;
+    var recognition = null;
+
+    var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    function mapErrorMessage(errCode) {
+      switch (errCode) {
+        case "not-allowed":
+        case "service-not-allowed":
+          return "Chưa cấp quyền Micro. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ để cho phép Micro.";
+        case "no-speech":
+          return "Không nghe thấy giọng nói. Bạn thử nói to hoặc gần Micro hơn nhé.";
+        case "audio-capture":
+          return "Không tìm thấy thiết bị Micro trên máy.";
+        case "network":
+          return "Chưa kết nối được dịch vụ nhận diện giọng nói (cần mạng / Chrome hoặc Edge). Bạn có thể gõ chữ ở dưới.";
+        case "aborted":
+          return defaultHint;
+        default:
+          return "Không thu âm được (" + errCode + "). Bạn có thể nhập chữ trực tiếp ở dưới.";
+      }
+    }
+
+    function setIdleUI() {
+      isListening = false;
+      micWrapper.classList.remove("listening");
+      micBtn.classList.remove("listening");
+      micBtn.innerText = defaultLabel;
+      updateHeight();
+    }
+
+    if (SpeechRec) {
+      recognition = new SpeechRec();
+      recognition.lang = "vi-VN";
+      recognition.continuous = false;
+      recognition.interimResults = true;
+
+      recognition.onstart = function () {
+        isListening = true;
+        micWrapper.classList.add("listening");
+        micBtn.classList.add("listening");
+        micBtn.innerText = "⏹️ Đang nghe... (Bấm để dừng)";
+        micStatus.className = "mic-status";
+        micStatus.innerText = "Hãy nói câu bạn muốn truyền đạt...";
+        micOutput.classList.remove("visible");
+        micOutput.innerText = "";
+        updateHeight();
+      };
+
+      recognition.onresult = function (event) {
+        var interimText = "";
+        var finalText = "";
+        for (var i = event.resultIndex; i < event.results.length; i++) {
+          var part = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalText += part;
+          } else {
+            interimText += part;
+          }
+        }
+        var shown = (finalText || interimText).trim();
+        if (shown) {
+          micOutput.innerText = '🎙️ "' + shown + '"';
+          micOutput.classList.add("visible");
+          updateHeight();
+        }
+        if (finalText.trim()) {
+          var cleaned = finalText.trim();
+          micStatus.className = "mic-status success";
+          micStatus.innerText = "✅ Đã nhận giọng nói và tự động điền!";
+          sendToStreamlit("streamlit:setComponentValue", {
+            value: {
+              transcript: cleaned,
+              id: Date.now() + "-" + Math.random().toString(36).slice(2, 7)
+            }
+          });
+          updateHeight();
+        }
+      };
+
+      recognition.onerror = function (event) {
+        micStatus.className = event.error === "aborted" ? "mic-status" : "mic-status error";
+        micStatus.innerText = mapErrorMessage(event.error);
+        setIdleUI();
+      };
+
+      recognition.onend = function () {
+        setIdleUI();
+      };
+    } else {
+      micBtn.disabled = true;
+      micStatus.className = "mic-status error";
+      micStatus.innerText = "Trình duyệt chưa hỗ trợ thu âm trực tiếp (khuyên dùng Chrome/Edge). Hãy nhập chữ bên dưới.";
+    }
+
+    micBtn.addEventListener("click", function () {
+      if (!recognition) return;
+      if (isListening) {
+        recognition.stop();
+      } else {
+        try {
+          recognition.start();
+        } catch (e) {
+          micStatus.className = "mic-status error";
+          micStatus.innerText = "Micro đang bận, hãy thử bấm lại sau 1 giây.";
+          updateHeight();
+        }
+      }
+    });
+
+    window.addEventListener("message", function (event) {
+      if (!event.data || event.data.type !== "streamlit:render") return;
+      var args = event.data.args || {};
+      if (args.button_label) {
+        defaultLabel = args.button_label;
+        if (!isListening) micBtn.innerText = defaultLabel;
+      }
+      if (args.idle_hint) {
+        defaultHint = args.idle_hint;
+        if (!isListening && !micStatus.classList.contains("error") && !micStatus.classList.contains("success")) {
+          micStatus.innerText = defaultHint;
+        }
+      }
+      if (args.compact) {
+        micWrapper.classList.add("compact");
+      } else {
+        micWrapper.classList.remove("compact");
+      }
+      updateHeight();
+    });
+
+    sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+    window.addEventListener("load", updateHeight);
+    setTimeout(updateHeight, 80);
+  </script>
+</body>
+</html>
